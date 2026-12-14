@@ -1,3 +1,4 @@
+HTML
 <!DOCTYPE html>
 <html lang="pt-BR">
 <head>
@@ -525,7 +526,7 @@ function today() {
 }
 
 function dates(a, b) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(a) \vert{}\vert{} !/^\d{4}-\d{2}-\d{2}$/.test(b)) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(a) || !/^\d{4}-\d{2}-\d{2}$/.test(b)) {
     return [];
   }
   const result = [];
@@ -602,4 +603,652 @@ function idbGet() {
 }
 
 let trips = [];
-let selected
+let selected = "";
+let forceShowCreate = true;
+
+function current() {
+  return trips.find(function(t) { return t.id === selected; });
+}
+
+// CONDIÇÃO ORIGINAL PRESERVADA: Redistribuição entre dias não fixados
+function allocations(t) {
+  if (!t || !t.start || !t.end) return null;
+  const ds = dates(t.start, t.end);
+  if (!ds.length) return null;
+
+  const fixed = t.fixed || {};
+  const total = cents(t.total);
+
+  const sum = ds.reduce(function(a, d) {
+    return a + (Object.prototype.hasOwnProperty.call(fixed, d) ? fixed[d] : 0);
+  }, 0);
+
+  const free = ds.filter(function(d) {
+    return !Object.prototype.hasOwnProperty.call(fixed, d);
+  });
+
+  const remaining = total - sum;
+
+  if (remaining < 0 || (!free.length && remaining !== 0)) {
+    return null;
+  }
+
+  const base = free.length ? Math.floor(remaining / free.length) : 0;
+  let extra = free.length ? remaining % free.length : 0;
+  const out = {};
+
+  ds.forEach(function(d) {
+    if (Object.prototype.hasOwnProperty.call(fixed, d)) {
+      out[d] = fixed[d];
+    } else {
+      out[d] = base + (extra > 0 ? 1 : 0);
+      extra--;
+    }
+  });
+
+  return out;
+}
+
+// CONDIÇÃO ORIGINAL PRESERVADA: Rateio de Mercado em todos os dias menos o último
+function dailySpent(t, ds, d) {
+  const i = ds.indexOf(d);
+
+  return (t.expenses || []).reduce(function(sum, e) {
+    if (e.category !== "Mercado") {
+      return sum + (e.date === d ? e.value : 0);
+    }
+
+    const n = Math.max(1, ds.length - 1);
+
+    if (i >= n) {
+      return sum;
+    }
+
+    return sum + Math.floor(e.value / n) + (i < e.value % n ? 1 : 0);
+  }, 0);
+}
+
+function save() {
+  const payload = JSON.stringify(trips);
+  let savedLocal = false;
+
+  try {
+    localStorage.setItem(KEY, payload);
+    savedLocal = localStorage.getItem(KEY) === payload;
+  } catch (e) {
+    savedLocal = false;
+  }
+
+  try {
+    saveIDBBackground(JSON.parse(payload));
+  } catch (e) {}
+
+  if (!savedLocal) {
+    showFeedback(
+      "message",
+      "Viagem ativa na tela, mas o navegador bloqueou o armazenamento local. Use 'Salvar backup' para guardar o arquivo.",
+      "warn"
+    );
+  }
+}
+
+function loadInitialData() {
+  let loaded = null;
+
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        loaded = parsed;
+      }
+    }
+  } catch (e) {}
+
+  if (loaded) {
+    trips = loaded.filter(function(t) {
+      return t && t.id && t.name && allocations(t);
+    });
+    selected = trips[0] ? trips[0].id : "";
+    forceShowCreate = trips.length === 0;
+    render();
+    return;
+  }
+
+  render();
+
+  idbGet()
+    .then(function(idbData) {
+      if (Array.isArray(idbData) && idbData.length > 0 && trips.length === 0) {
+        trips = idbData.filter(function(t) {
+          return t && t.id && t.name && allocations(t);
+        });
+        selected = trips[0] ? trips[0].id : "";
+        forceShowCreate = trips.length === 0;
+        render();
+      }
+    })
+    .catch(function() {});
+}
+
+function render() {
+  const t = current();
+
+  $("selectWrap").classList.toggle("hidden", trips.length === 0);
+  $("createForm").classList.toggle("hidden", trips.length > 0 && !forceShowCreate);
+  $("toggleNewBtn").textContent = forceShowCreate ? "✖ Fechar formulário" : "➕ Nova viagem";
+
+  $("tripSelect").innerHTML =
+    '<option value="">Selecione...</option>' +
+    trips.map(function(x) {
+      return '<option value="' + escapeHTML(x.id) + '">' + escapeHTML(x.name) + ' (' + fmt(x.start) + ')</option>';
+    }).join("");
+
+  $("tripSelect").value = selected;
+  $("content").classList.toggle("hidden", !t);
+
+  if (!t) return;
+
+  const ds = dates(t.start, t.end);
+  const alloc = allocations(t);
+
+  if (!alloc) {
+    showFeedback("message", "Erro nos valores fixados desta viagem.", "err");
+    return;
+  }
+
+  $("tripTitle").textContent = t.name;
+
+  $("tripPeriod").textContent =
+    fmt(t.start) + " a " +
+    fmt(t.end) + " • " +
+    ds.length + (ds.length === 1 ? " dia" : " dias");
+
+  const totalCents = cents(t.total);
+  const spent = t.expenses.reduce(function(a, e) { return a + e.value; }, 0);
+  const overallBalance = totalCents - spent;
+
+  $("totalStat").textContent = money(totalCents);
+  $("spentStat").textContent = money(spent);
+
+  $("balanceStat").textContent = money(overallBalance);
+  $("balanceStat").className = overallBalance < 0 ? "bad" : "good";
+
+  const pct = totalCents > 0 ? Math.min(100, Math.round((spent / totalCents) * 100)) : 0;
+  const realPct = totalCents > 0 ? Math.round((spent / totalCents) * 100) : 0;
+  $("progressBar").style.width = pct + "%";
+  $("progressBar").style.backgroundColor =
+    realPct > 100 ? "#b12636" : realPct > 80 ? "#e6a100" : "#087447";
+  $("progressText").textContent = realPct + "% do orçamento utilizado";
+
+  let carry = 0;
+  let html = "";
+  const now = today();
+
+  ds.forEach(function(d, i) {
+    const spentDay = dailySpent(t, ds, d);
+    const available = alloc[d] + carry;
+    const balance = available - spentDay;
+    const isFixed = Object.prototype.hasOwnProperty.call(t.fixed || {}, d);
+    const isToday = d === now;
+
+    if (isToday) {
+      $("todayStat").textContent = money(balance);
+      $("todayStat").className = balance < 0 ? "bad" : "good";
+    }
+
+    html +=
+      '<div class="day ' + (isToday ? "is-today" : "") + '">' +
+        '<h3>' +
+          '<span>' +
+            fmt(d) +
+            (isFixed ? '<span class="badge-fixed">Fixado</span>' : "") +
+          '</span>' +
+          (isToday ? '<span class="badge">Hoje</span>' : "") +
+        '</h3>' +
+
+        '<div class="daygrid">' +
+          '<div class="cell">Orçamento-base<b>' + money(alloc[d]) + '</b></div>' +
+          '<div class="cell">Saldo recebido<b class="' + (carry < 0 ? "bad" : "") + '">' + money(carry) + '</b></div>' +
+          '<div class="cell">Total gasto<b>' + money(spentDay) + '</b></div>' +
+          '<div class="cell">Disponível para gastar<b class="' + (balance < 0 ? "bad" : "good") + '">' + money(balance) + '</b></div>' +
+          '<div class="cell">Transferido ao próximo<b>' + money(i === ds.length - 1 ? 0 : balance) + '</b></div>' +
+        '</div>' +
+
+        '<label for="fix' + i + '">Alterar orçamento-base (R$)</label>' +
+        '<input id="fix' + i + '" type="text" inputmode="decimal" placeholder="Valor automático" value="' +
+          (isFixed ? (t.fixed[d] / 100).toFixed(2).replace(".", ",") : "") +
+        '">' +
+
+        '<div class="btn-row">' +
+          '<button class="small" type="button" onclick="fixDay(\'' + d + '\')">Aplicar</button>' +
+          '<button class="small alt" type="button" onclick="resetDay(\'' + d + '\')">Automático</button>' +
+        '</div>' +
+      '</div>';
+
+    carry = balance;
+  });
+
+  if (!ds.includes(now)) {
+    $("todayStat").textContent =
+      now < t.start ? money(alloc[ds[0]]) : "Fora do período";
+    $("todayStat").className = "";
+  }
+
+  $("days").innerHTML = html;
+
+  $("date").min = t.start;
+  $("date").max = t.end;
+
+  if (!$("date").value || $("date").value < t.start || $("date").value > t.end) {
+    $("date").value = ds.includes(now) ? now : t.start;
+  }
+
+  const catTotals = {};
+  t.expenses.forEach(function(e) {
+    catTotals[e.category] = (catTotals[e.category] || 0) + e.value;
+  });
+
+  const catEntries = Object.entries(catTotals).sort(function(a, b) { return b[1] - a[1]; });
+  $("categories").innerHTML = catEntries.length
+    ? catEntries.map(function(pair) {
+        return '<div class="cat-item"><span>' + escapeHTML(pair[0]) + '</span><b>' + money(pair[1]) + '</b></div>';
+      }).join("")
+    : '<p class="muted">Nenhuma despesa lançada ainda.</p>';
+
+  $("history").innerHTML = t.expenses.length
+    ? t.expenses
+        .slice()
+        .sort(function(a, b) { return b.date.localeCompare(a.date); })
+        .map(function(e) {
+          return (
+            '<div class="row">' +
+              '<div style="display:flex; justify-content:space-between; align-items:baseline;">' +
+                '<b>' + escapeHTML(e.desc) + '</b>' +
+                '<b>' + money(e.value) + '</b>' +
+              '</div>' +
+              '<p class="muted">' +
+                fmt(e.date) + ' • ' + escapeHTML(e.category) +
+                (e.category === "Mercado" ? " • Rateado" : "") +
+              '</p>' +
+              '<div class="btn-row">' +
+                '<button class="small alt" type="button" onclick="editExpense(\'' + e.id + '\')">Editar valor</button>' +
+                '<button class="small danger" type="button" onclick="removeExpense(\'' + e.id + '\')">Excluir</button>' +
+              '</div>' +
+            '</div>'
+          );
+        }).join("")
+    : '<p class="muted">Nenhuma despesa registrada.</p>';
+}
+
+function createTrip() {
+  try {
+    const name = $("name").value.trim();
+    const start = $("start").value.trim();
+    const end = $("end").value.trim();
+    const total = parseMoneyInput($("budgetInput").value);
+
+    if (!name) {
+      showFeedback("message", "Informe o nome da viagem.", "err");
+      $("name").focus();
+      return;
+    }
+
+    if (!Number.isFinite(total) || total <= 0) {
+      showFeedback("message", "Informe um orçamento total maior que zero.", "err");
+      $("budgetInput").focus();
+      return;
+    }
+
+    if (!start || !end) {
+      showFeedback("message", "Selecione as datas de início e término.", "err");
+      return;
+    }
+
+    if (end < start) {
+      showFeedback("message", "A data de término não pode ser anterior ao início.", "err");
+      return;
+    }
+
+    const ds = dates(start, end);
+
+    if (!ds.length || ds.length > 365) {
+      showFeedback("message", "O período deve ter entre 1 e 365 dias.", "err");
+      return;
+    }
+
+    const t = {
+      id: uid(),
+      name: name,
+      start: start,
+      end: end,
+      total: total,
+      fixed: {},
+      expenses: []
+    };
+
+    trips.push(t);
+    selected = t.id;
+    forceShowCreate = false;
+
+    $("name").value = "";
+    $("budgetInput").value = "";
+    $("start").value = "";
+    $("end").value = "";
+    $("editBudgetBox").classList.add("hidden");
+    showFeedback("budgetMessage", "");
+
+    showFeedback("message", 'Viagem "' + t.name + '" criada com sucesso!', "ok");
+    render();
+    save();
+
+    $("summaryCard").scrollIntoView({ behavior: "smooth", block: "start" });
+  } catch (err) {
+    showFeedback("message", "Erro ao criar viagem: " + err.message, "err");
+  }
+}
+
+function onSelectTrip(val) {
+  selected = val;
+  closeEditBudget();
+  showFeedback("message", "");
+  showFeedback("expenseMessage", "");
+  render();
+}
+
+function toggleCreateForm() {
+  forceShowCreate = !forceShowCreate;
+  showFeedback("message", "");
+  render();
+}
+
+function syncEndDateMin(val) {
+  if (val) {
+    $("end").min = val;
+    if (!$("end").value || $("end").value < val) {
+      $("end").value = val;
+    }
+  }
+}
+
+function openEditBudget() {
+  const t = current();
+  if (!t) return;
+  $("editBudgetInput").value = Number(t.total).toFixed(2).replace(".", ",");
+  $("editBudgetBox").classList.remove("hidden");
+  showFeedback("budgetMessage", "");
+  $("editBudgetInput").focus();
+}
+
+function closeEditBudget() {
+  $("editBudgetBox").classList.add("hidden");
+  showFeedback("budgetMessage", "");
+}
+
+function saveNewBudget() {
+  const t = current();
+  if (!t) return;
+
+  const newTotal = parseMoneyInput($("editBudgetInput").value);
+
+  if (!Number.isFinite(newTotal) || newTotal <= 0) {
+    showFeedback("budgetMessage", "Informe um valor válido maior que zero.", "err");
+    $("editBudgetInput").focus();
+    return;
+  }
+
+  if (!allocations({ ...t, total: newTotal })) {
+    showFeedback(
+      "budgetMessage",
+      "O novo orçamento é menor que a soma dos dias já fixados. Ajuste os dias fixados primeiro.",
+      "err"
+    );
+    return;
+  }
+
+  t.total = newTotal;
+  $("editBudgetBox").classList.add("hidden");
+  render();
+  save();
+  showFeedback("budgetMessage", "Orçamento total atualizado e dias recalculados!", "ok");
+}
+
+function deleteTrip() {
+  const t = current();
+  if (!t) return;
+
+  if (!confirm('Deseja realmente excluir a viagem "' + t.name + '" e todas as suas despesas?')) {
+    return;
+  }
+
+  trips = trips.filter(function(x) { return x.id !== t.id; });
+  selected = trips[0] ? trips[0].id : "";
+  forceShowCreate = trips.length === 0;
+
+  render();
+  save();
+  showFeedback("message", "Viagem excluída.", "ok");
+}
+
+function addExpense() {
+  const t = current();
+  if (!t) return;
+
+  const date = $("date").value;
+  const value = parseMoneyInput($("value").value);
+
+  if (date < t.start || date > t.end) {
+    showFeedback("expenseMessage", "A data precisa estar dentro do período da viagem.", "err");
+    return;
+  }
+
+  if (!Number.isFinite(value) || value <= 0) {
+    showFeedback("expenseMessage", "Informe um valor válido maior que zero.", "err");
+    $("value").focus();
+    return;
+  }
+
+  t.expenses.push({
+    id: uid(),
+    date: date,
+    value: cents(value),
+    desc: $("description").value.trim() || "Despesa",
+    category: $("category").value || "Diversos"
+  });
+
+  $("value").value = "";
+  $("description").value = "";
+  showFeedback("expenseMessage", "Despesa registrada!", "ok");
+
+  render();
+  save();
+}
+
+function fixDay(d) {
+  const t = current();
+  if (!t) return;
+
+  const i = dates(t.start, t.end).indexOf(d);
+  const raw = $("fix" + i).value;
+  const num = parseMoneyInput(raw);
+
+  if (raw.trim() === "" || !Number.isFinite(num) || num < 0) {
+    alert("Valor inválido.");
+    return;
+  }
+
+  const fixed = Object.assign({}, t.fixed);
+  fixed[d] = cents(num);
+
+  if (!allocations({ ...t, fixed: fixed })) {
+    alert("Os valores fixados excedem o orçamento total da viagem.");
+    return;
+  }
+
+  t.fixed = fixed;
+  render();
+  save();
+}
+
+function resetDay(d) {
+  const t = current();
+  if (!t) return;
+
+  const fixed = Object.assign({}, t.fixed);
+  delete fixed[d];
+
+  if (!allocations({ ...t, fixed: fixed })) {
+    alert("Ajuste outros dias primeiro.");
+    return;
+  }
+
+  t.fixed = fixed;
+  render();
+  save();
+}
+
+function removeExpense(id) {
+  const t = current();
+  if (!t) return;
+
+  if (!confirm("Excluir esta despesa?")) return;
+
+  t.expenses = t.expenses.filter(function(e) { return e.id !== id; });
+  render();
+  save();
+}
+
+function editExpense(id) {
+  const t = current();
+  if (!t) return;
+
+  const e = t.expenses.find(function(x) { return x.id === id; });
+  if (!e) return;
+
+  const input = prompt(
+    "Novo valor em R$:",
+    (e.value / 100).toFixed(2).replace(".", ",")
+  );
+
+  if (input === null) return;
+
+  const v = parseMoneyInput(input);
+
+  if (!Number.isFinite(v) || v <= 0) {
+    alert("Valor inválido.");
+    return;
+  }
+
+  e.value = cents(v);
+  render();
+  save();
+}
+
+function exportTrip() {
+  const t = current();
+
+  if (!t) {
+    alert("Selecione uma viagem.");
+    return;
+  }
+
+  const blob = new Blob(
+    [
+      JSON.stringify({
+        format: "controle-viagem-v1",
+        trip: t
+      }, null, 2)
+    ],
+    { type: "application/json" }
+  );
+
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+
+  a.href = url;
+  a.download =
+    (
+      t.name
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-zA-Z0-9_-]/g, "_")
+      || "Viagem"
+    ) + ".json";
+
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+
+  setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
+}
+
+async function importTrip(event) {
+  const file = event.target.files && event.target.files[0];
+  if (!file) return;
+
+  try {
+    if (file.size > 2000000) {
+      throw Error("Arquivo muito grande.");
+    }
+
+    const data = JSON.parse(await file.text());
+    const t = data.trip;
+
+    if (
+      data.format !== "controle-viagem-v1" ||
+      !t ||
+      typeof t.name !== "string" ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(t.start) ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(t.end) ||
+      t.end < t.start ||
+      !Number.isFinite(t.total) ||
+      t.total <= 0 ||
+      !Array.isArray(t.expenses) ||
+      !t.fixed ||
+      typeof t.fixed !== "object" ||
+      dates(t.start, t.end).length > 365 ||
+      !allocations(t)
+    ) {
+      throw Error("Formato inválido.");
+    }
+
+    if (
+      t.expenses.some(function(e) {
+        return !Number.isSafeInteger(e.value) ||
+          e.value <= 0 ||
+          e.date < t.start ||
+          e.date > t.end;
+      })
+    ) {
+      throw Error("Despesas inválidas.");
+    }
+
+    const existing = trips.find(function(x) { return x.id === t.id; });
+
+    if (
+      existing &&
+      !confirm("Substituir esta viagem pela versão do arquivo?")
+    ) {
+      return;
+    }
+
+    trips = trips.filter(function(x) { return x.id !== t.id; });
+    trips.push(t);
+    selected = t.id;
+    forceShowCreate = false;
+
+    render();
+    save();
+
+    showFeedback("message", "Viagem recuperada com sucesso!", "ok");
+  } catch (e) {
+    showFeedback("message", "Erro ao recuperar: " + e.message, "err");
+  } finally {
+    event.target.value = "";
+  }
+}
+
+loadInitialData();
+</script>
+</body>
+</html>
