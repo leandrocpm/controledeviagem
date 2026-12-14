@@ -93,7 +93,7 @@ button {
 }
 
 button:active {
-  opacity: 0.9;
+  opacity: 0.85;
 }
 
 button.alt {
@@ -313,13 +313,13 @@ button.danger-outline {
 
   <div id="selectWrap" class="hidden">
     <label for="tripSelect">Viagem selecionada</label>
-    <select id="tripSelect"></select>
+    <select id="tripSelect" onchange="onSelectTrip(this.value)"></select>
 
     <div class="btn-row">
-      <button id="toggleNewBtn" class="alt small" type="button">
+      <button id="toggleNewBtn" class="alt small" type="button" onclick="toggleCreateForm()">
         ➕ Nova viagem
       </button>
-      <button id="deleteTripBtn" class="danger-outline small" type="button">
+      <button id="deleteTripBtn" class="danger-outline small" type="button" onclick="deleteTrip()">
         🗑️ Excluir viagem
       </button>
     </div>
@@ -333,20 +333,20 @@ button.danger-outline {
     <input id="budgetInput" type="text" inputmode="decimal" placeholder="Ex.: 2500,00">
 
     <label for="start">Data de início</label>
-    <input id="start" type="date">
+    <input id="start" type="date" onchange="syncEndDateMin(this.value)">
 
     <label for="end">Data de término</label>
     <input id="end" type="date">
 
-    <button id="createBtn" type="button">✅ Criar viagem</button>
+    <button id="createBtn" type="button" onclick="createTrip()">✅ Criar viagem</button>
   </div>
 
   <div class="btn-row" style="margin-top: 6px;">
-    <button id="exportBtn" class="alt small" type="button">
+    <button id="exportBtn" class="alt small" type="button" onclick="exportTrip()">
       💾 Salvar backup
     </button>
 
-    <button id="importBtn" class="alt small" type="button">
+    <button id="importBtn" class="alt small" type="button" onclick="document.getElementById('file').click()">
       📂 Recuperar backup
     </button>
   </div>
@@ -356,6 +356,7 @@ button.danger-outline {
     class="hidden"
     type="file"
     accept=".json,application/json"
+    onchange="importTrip(event)"
   >
 
   <div id="message" class="feedback hidden" aria-live="polite"></div>
@@ -389,7 +390,7 @@ button.danger-outline {
     </div>
   </div>
 
-  <button id="toggleEditBudgetBtn" class="alt small" type="button">
+  <button id="toggleEditBudgetBtn" class="alt small" type="button" onclick="openEditBudget()">
     ✏️ Alterar orçamento total
   </button>
 
@@ -397,10 +398,10 @@ button.danger-outline {
     <label for="editBudgetInput">Novo orçamento total (R$)</label>
     <input id="editBudgetInput" type="text" inputmode="decimal" placeholder="Ex.: 3000,00">
     <div class="btn-row">
-      <button id="saveBudgetBtn" class="small" type="button">
+      <button id="saveBudgetBtn" class="small" type="button" onclick="saveNewBudget()">
         Salvar novo total
       </button>
-      <button id="cancelBudgetBtn" class="alt small" type="button">
+      <button id="cancelBudgetBtn" class="alt small" type="button" onclick="closeEditBudget()">
         Cancelar
       </button>
     </div>
@@ -437,7 +438,7 @@ button.danger-outline {
     <option value="Compras">Compras</option>
   </select>
 
-  <button id="addBtn" type="button">
+  <button id="addBtn" type="button" onclick="addExpense()">
     Registrar despesa
   </button>
 
@@ -471,49 +472,62 @@ button.danger-outline {
 </main>
 
 <script>
-"use strict";
-
 const KEY = "viagem_gastos_v2";
 const DB_NAME = "ControleViagensDB";
 const STORE_NAME = "state";
 
-const $ = id => document.getElementById(id);
+function $(id) {
+  return document.getElementById(id);
+}
 
-const uid = () =>
-  Date.now().toString(36) +
-  Math.random().toString(36).slice(2);
+function uid() {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2);
+}
 
-const parseMoneyInput = raw => {
+function parseMoneyInput(raw) {
   if (typeof raw === "number") return raw;
   const cleaned = String(raw || "")
     .trim()
+    .replace(/R\$/gi, "")
     .replace(/\s+/g, "")
     .replace(/\.(?=\d{3}(?:[,.]|$))/g, "")
     .replace(",", ".");
   return Number(cleaned);
-};
+}
 
-const cents = n => Math.round(Number(n) * 100);
+function cents(n) {
+  return Math.round(Number(n) * 100);
+}
 
-const money = n =>
-  (n / 100).toLocaleString("pt-BR", {
+function money(n) {
+  return (n / 100).toLocaleString("pt-BR", {
     style: "currency",
     currency: "BRL"
   });
+}
 
-const parseDate = s => new Date(s + "T12:00:00");
-const fmt = s => parseDate(s).toLocaleDateString("pt-BR");
+function parseDate(s) {
+  return new Date(s + "T12:00:00");
+}
 
-const today = () => {
+function fmt(s) {
+  if (!s || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return s || "";
+  return parseDate(s).toLocaleDateString("pt-BR");
+}
+
+function today() {
   const d = new Date();
   return [
     d.getFullYear(),
     String(d.getMonth() + 1).padStart(2, "0"),
     String(d.getDate()).padStart(2, "0")
   ].join("-");
-};
+}
 
-const dates = (a, b) => {
+function dates(a, b) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(a) \vert{}\vert{} !/^\d{4}-\d{2}-\d{2}$/.test(b)) {
+    return [];
+  }
   const result = [];
   const d = parseDate(a);
   const end = parseDate(b);
@@ -529,650 +543,63 @@ const dates = (a, b) => {
   }
 
   return result;
-};
+}
 
-const escapeHTML = s =>
-  String(s).replace(/[&<>"']/g, c => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-    "'": "&#39;"
-  }[c]));
+function escapeHTML(s) {
+  return String(s).replace(/[&<>"']/g, function(c) {
+    return {
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#39;"
+    }[c];
+  });
+}
 
-function showFeedback(elId, text, type = "ok") {
+function showFeedback(elId, text, type) {
   const el = $(elId);
+  if (!el) return;
   if (!text) {
     el.classList.add("hidden");
     el.textContent = "";
     return;
   }
   el.textContent = text;
-  el.className = "feedback " + type;
+  el.className = "feedback " + (type || "ok");
 }
 
 function openIDB() {
-  return new Promise((resolve, reject) => {
+  return new Promise(function(resolve, reject) {
     if (!window.indexedDB) return reject(new Error("Sem IndexedDB"));
     const req = indexedDB.open(DB_NAME, 1);
-    req.onupgradeneeded = () => {
+    req.onupgradeneeded = function() {
       req.result.createObjectStore(STORE_NAME);
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    req.onsuccess = function() { resolve(req.result); };
+    req.onerror = function() { reject(req.error); };
   });
 }
 
-async function idbSet(val) {
-  const db = await openIDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, "readwrite");
-    tx.objectStore(STORE_NAME).put(val, KEY);
-    tx.oncomplete = () => resolve(true);
-    tx.onerror = () => reject(tx.error);
-  });
+function saveIDBBackground(dataCopy) {
+  openIDB()
+    .then(function(db) {
+      const tx = db.transaction(STORE_NAME, "readwrite");
+      tx.objectStore(STORE_NAME).put(dataCopy, KEY);
+    })
+    .catch(function() {});
 }
 
-async function idbGet() {
-  const db = await openIDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, "readonly");
-    const req = tx.objectStore(STORE_NAME).get(KEY);
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+function idbGet() {
+  return openIDB().then(function(db) {
+    return new Promise(function(resolve, reject) {
+      const tx = db.transaction(STORE_NAME, "readonly");
+      const req = tx.objectStore(STORE_NAME).get(KEY);
+      req.onsuccess = function() { resolve(req.result); };
+      req.onerror = function() { reject(req.error); };
+    });
   });
 }
 
 let trips = [];
-let selected = "";
-let forceShowCreate = true;
-
-function current() {
-  return trips.find(t => t.id === selected);
-}
-
-// CONDIÇÃO ORIGINAL PRESERVADA: Redistribuição entre dias não fixados
-function allocations(t) {
-  if (!t || !t.start || !t.end) return null;
-  const ds = dates(t.start, t.end);
-  if (!ds.length) return null;
-
-  const fixed = t.fixed || {};
-  const total = cents(t.total);
-
-  const sum = ds.reduce(
-    (a, d) =>
-      a + (
-        Object.prototype.hasOwnProperty.call(fixed, d)
-          ? fixed[d]
-          : 0
-      ),
-    0
-  );
-
-  const free = ds.filter(
-    d => !Object.prototype.hasOwnProperty.call(fixed, d)
-  );
-
-  const remaining = total - sum;
-
-  if (
-    remaining < 0 ||
-    (!free.length && remaining !== 0)
-  ) {
-    return null;
-  }
-
-  const base = free.length
-    ? Math.floor(remaining / free.length)
-    : 0;
-
-  let extra = free.length
-    ? remaining % free.length
-    : 0;
-
-  const out = {};
-
-  ds.forEach(d => {
-    if (Object.prototype.hasOwnProperty.call(fixed, d)) {
-      out[d] = fixed[d];
-    } else {
-      out[d] = base + (extra > 0 ? 1 : 0);
-      extra--;
-    }
-  });
-
-  return out;
-}
-
-// CONDIÇÃO ORIGINAL PRESERVADA: Rateio de Mercado em todos os dias menos o último
-function dailySpent(t, ds, d) {
-  const i = ds.indexOf(d);
-
-  return (t.expenses || []).reduce((sum, e) => {
-    if (e.category !== "Mercado") {
-      return sum + (e.date === d ? e.value : 0);
-    }
-
-    const n = Math.max(1, ds.length - 1);
-
-    if (i >= n) {
-      return sum;
-    }
-
-    return (
-      sum +
-      Math.floor(e.value / n) +
-      (i < e.value % n ? 1 : 0)
-    );
-  }, 0);
-}
-
-async function save() {
-  const payload = JSON.stringify(trips);
-  let savedLocal = false;
-  let savedIDB = false;
-
-  try {
-    localStorage.setItem(KEY, payload);
-    savedLocal = localStorage.getItem(KEY) === payload;
-  } catch (e) {
-    savedLocal = false;
-  }
-
-  try {
-    await idbSet(trips);
-    savedIDB = true;
-  } catch (e) {
-    savedIDB = false;
-  }
-
-  if (!savedLocal && !savedIDB) {
-    showFeedback(
-      "message",
-      "Aviso: seu navegador bloqueou a gravação automática. Use 'Salvar backup' para não perder os dados.",
-      "warn"
-    );
-  }
-}
-
-async function loadInitialData() {
-  let loaded = null;
-
-  try {
-    const raw = localStorage.getItem(KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        loaded = parsed;
-      }
-    }
-  } catch (e) {}
-
-  if (!loaded) {
-    try {
-      const idbData = await idbGet();
-      if (Array.isArray(idbData) && idbData.length > 0) {
-        loaded = idbData;
-      }
-    } catch (e) {}
-  }
-
-  trips = Array.isArray(loaded)
-    ? loaded.filter(t => t && t.id && t.name && allocations(t))
-    : [];
-
-  selected = trips[0]?.id || "";
-  forceShowCreate = trips.length === 0;
-  render();
-}
-
-function render() {
-  const t = current();
-
-  $("selectWrap").classList.toggle("hidden", trips.length === 0);
-  $("createForm").classList.toggle("hidden", trips.length > 0 && !forceShowCreate);
-  $("toggleNewBtn").textContent = forceShowCreate ? "✖ Fechar formulário" : "➕ Nova viagem";
-
-  $("tripSelect").innerHTML =
-    '<option value="">Selecione...</option>' +
-    trips.map(x =>
-      `<option value="${escapeHTML(x.id)}">${escapeHTML(x.name)} (${fmt(x.start)})</option>`
-    ).join("");
-
-  $("tripSelect").value = selected;
-  $("content").classList.toggle("hidden", !t);
-
-  if (!t) return;
-
-  const ds = dates(t.start, t.end);
-  const alloc = allocations(t);
-
-  if (!alloc) {
-    showFeedback("message", "Erro nos valores fixados desta viagem.", "err");
-    return;
-  }
-
-  $("tripTitle").textContent = t.name;
-
-  $("tripPeriod").textContent =
-    fmt(t.start) + " a " +
-    fmt(t.end) + " • " +
-    ds.length + (ds.length === 1 ? " dia" : " dias");
-
-  const totalCents = cents(t.total);
-  const spent = t.expenses.reduce((a, e) => a + e.value, 0);
-  const overallBalance = totalCents - spent;
-
-  $("totalStat").textContent = money(totalCents);
-  $("spentStat").textContent = money(spent);
-
-  $("balanceStat").textContent = money(overallBalance);
-  $("balanceStat").className = overallBalance < 0 ? "bad" : "good";
-
-  const pct = totalCents > 0 ? Math.min(100, Math.round((spent / totalCents) * 100)) : 0;
-  const realPct = totalCents > 0 ? Math.round((spent / totalCents) * 100) : 0;
-  $("progressBar").style.width = pct + "%";
-  $("progressBar").style.backgroundColor =
-    realPct > 100 ? "#b12636" : realPct > 80 ? "#e6a100" : "#087447";
-  $("progressText").textContent = `${realPct}% do orçamento utilizado`;
-
-  let carry = 0;
-  let html = "";
-  const now = today();
-
-  ds.forEach((d, i) => {
-    const spentDay = dailySpent(t, ds, d);
-    const available = alloc[d] + carry;
-    const balance = available - spentDay;
-    const isFixed = Object.prototype.hasOwnProperty.call(t.fixed || {}, d);
-    const isToday = d === now;
-
-    if (isToday) {
-      $("todayStat").textContent = money(balance);
-      $("todayStat").className = balance < 0 ? "bad" : "good";
-    }
-
-    html += `
-      <div class="day ${isToday ? "is-today" : ""}">
-        <h3>
-          <span>
-            ${fmt(d)}
-            ${isFixed ? '<span class="badge-fixed">Fixado</span>' : ""}
-          </span>
-          ${isToday ? '<span class="badge">Hoje</span>' : ""}
-        </h3>
-
-        <div class="daygrid">
-          <div class="cell">
-            Orçamento-base
-            <b>${money(alloc[d])}</b>
-          </div>
-
-          <div class="cell">
-            Saldo recebido
-            <b class="${carry < 0 ? "bad" : ""}">${money(carry)}</b>
-          </div>
-
-          <div class="cell">
-            Total gasto
-            <b>${money(spentDay)}</b>
-          </div>
-
-          <div class="cell">
-            Disponível para gastar
-            <b class="${balance < 0 ? "bad" : "good"}">
-              ${money(balance)}
-            </b>
-          </div>
-
-          <div class="cell">
-            Transferido ao próximo
-            <b>${money(i === ds.length - 1 ? 0 : balance)}</b>
-          </div>
-        </div>
-
-        <label for="fix${i}">Alterar orçamento-base (R$)</label>
-
-        <input
-          id="fix${i}"
-          type="text"
-          inputmode="decimal"
-          placeholder="Valor automático"
-          value="${
-            isFixed
-              ? (t.fixed[d] / 100).toFixed(2).replace(".", ",")
-              : ""
-          }"
-        >
-
-        <div class="btn-row">
-          <button
-            class="small"
-            type="button"
-            data-fix="${d}">
-            Aplicar
-          </button>
-
-          <button
-            class="small alt"
-            type="button"
-            data-reset="${d}">
-            Automático
-          </button>
-        </div>
-      </div>
-    `;
-
-    carry = balance;
-  });
-
-  if (!ds.includes(now)) {
-    $("todayStat").textContent =
-      now < t.start
-        ? money(alloc[ds[0]])
-        : "Fora do período";
-    $("todayStat").className = "";
-  }
-
-  $("days").innerHTML = html;
-
-  $("date").min = t.start;
-  $("date").max = t.end;
-
-  if (
-    !$("date").value ||
-    $("date").value < t.start ||
-    $("date").value > t.end
-  ) {
-    $("date").value = ds.includes(now) ? now : t.start;
-  }
-
-  const catTotals = {};
-  t.expenses.forEach(e => {
-    catTotals[e.category] = (catTotals[e.category] || 0) + e.value;
-  });
-
-  const catEntries = Object.entries(catTotals).sort((a, b) => b[1] - a[1]);
-  $("categories").innerHTML = catEntries.length
-    ? catEntries
-        .map(
-          ([cat, val]) => `
-          <div class="cat-item">
-            <span>${escapeHTML(cat)}</span>
-            <b>${money(val)}</b>
-          </div>
-        `
-        )
-        .join("")
-    : '<p class="muted">Nenhuma despesa lançada ainda.</p>';
-
-  $("history").innerHTML = t.expenses.length
-    ? t.expenses
-        .slice()
-        .sort((a, b) => b.date.localeCompare(a.date))
-        .map(e => `
-          <div class="row">
-            <div style="display:flex; justify-content:space-between; align-items:baseline;">
-              <b>${escapeHTML(e.desc)}</b>
-              <b>${money(e.value)}</b>
-            </div>
-
-            <p class="muted">
-              ${fmt(e.date)} • ${escapeHTML(e.category)}
-              ${e.category === "Mercado" ? "• Rateado" : ""}
-            </p>
-
-            <div class="btn-row">
-              <button
-                class="small alt"
-                type="button"
-                data-edit="${e.id}">
-                Editar valor
-              </button>
-
-              <button
-                class="small danger"
-                type="button"
-                data-remove="${e.id}">
-                Excluir
-              </button>
-            </div>
-          </div>
-        `).join("")
-    : '<p class="muted">Nenhuma despesa registrada.</p>';
-}
-
-async function createTrip() {
-  try {
-    const name = $("name").value.trim();
-    const start = $("start").value;
-    const end = $("end").value;
-    const total = parseMoneyInput($("budgetInput").value);
-
-    if (!name) {
-      showFeedback("message", "Informe o nome da viagem.", "err");
-      $("name").focus();
-      return;
-    }
-
-    if (!Number.isFinite(total) || total <= 0) {
-      showFeedback("message", "Informe um orçamento total maior que zero.", "err");
-      $("budgetInput").focus();
-      return;
-    }
-
-    if (!start || !end) {
-      showFeedback("message", "Selecione as datas de início e término.", "err");
-      return;
-    }
-
-    if (end < start) {
-      showFeedback("message", "A data de término não pode ser anterior ao início.", "err");
-      return;
-    }
-
-    const ds = dates(start, end);
-
-    if (!ds.length || ds.length > 365) {
-      showFeedback("message", "O período deve ter entre 1 e 365 dias.", "err");
-      return;
-    }
-
-    const t = {
-      id: uid(),
-      name,
-      start,
-      end,
-      total,
-      fixed: {},
-      expenses: []
-    };
-
-    trips.push(t);
-    selected = t.id;
-    forceShowCreate = false;
-
-    $("name").value = "";
-    $("budgetInput").value = "";
-    $("start").value = "";
-    $("end").value = "";
-    $("editBudgetBox").classList.add("hidden");
-    showFeedback("budgetMessage", "");
-
-    showFeedback("message", `Viagem "${t.name}" criada com sucesso!`, "ok");
-    render();
-    await save();
-
-    $("summaryCard").scrollIntoView({ behavior: "smooth", block: "start" });
-  } catch (err) {
-    showFeedback("message", "Erro inesperado ao criar: " + err.message, "err");
-  }
-}
-
-function openEditBudget() {
-  const t = current();
-  if (!t) return;
-  $("editBudgetInput").value = Number(t.total).toFixed(2).replace(".", ",");
-  $("editBudgetBox").classList.remove("hidden");
-  showFeedback("budgetMessage", "");
-  $("editBudgetInput").focus();
-}
-
-function closeEditBudget() {
-  $("editBudgetBox").classList.add("hidden");
-  showFeedback("budgetMessage", "");
-}
-
-async function saveNewBudget() {
-  const t = current();
-  if (!t) return;
-
-  const newTotal = parseMoneyInput($("editBudgetInput").value);
-
-  if (!Number.isFinite(newTotal) || newTotal <= 0) {
-    showFeedback("budgetMessage", "Informe um valor válido maior que zero.", "err");
-    $("editBudgetInput").focus();
-    return;
-  }
-
-  // Verifica se o novo orçamento comporta os dias já fixados manualmente
-  if (!allocations({ ...t, total: newTotal })) {
-    showFeedback(
-      "budgetMessage",
-      "O novo orçamento é menor que a soma dos dias já fixados (ou todos os dias estão fixados com outro total). Ajuste os dias fixados primeiro.",
-      "err"
-    );
-    return;
-  }
-
-  t.total = newTotal;
-  $("editBudgetBox").classList.add("hidden");
-  render();
-  await save();
-  showFeedback("budgetMessage", "Orçamento total atualizado e dias recalculados!", "ok");
-}
-
-async function deleteTrip() {
-  const t = current();
-  if (!t) return;
-
-  if (!confirm(`Deseja realmente excluir a viagem "${t.name}" e todas as suas despesas?`)) {
-    return;
-  }
-
-  trips = trips.filter(x => x.id !== t.id);
-  selected = trips[0]?.id || "";
-  forceShowCreate = trips.length === 0;
-
-  render();
-  await save();
-  showFeedback("message", "Viagem excluída.", "ok");
-}
-
-async function addExpense() {
-  const t = current();
-  if (!t) return;
-
-  const date = $("date").value;
-  const value = parseMoneyInput($("value").value);
-
-  if (date < t.start || date > t.end) {
-    showFeedback(
-      "expenseMessage",
-      "A data precisa estar dentro do período da viagem.",
-      "err"
-    );
-    return;
-  }
-
-  if (!Number.isFinite(value) || value <= 0) {
-    showFeedback(
-      "expenseMessage",
-      "Informe um valor válido maior que zero.",
-      "err"
-    );
-    $("value").focus();
-    return;
-  }
-
-  t.expenses.push({
-    id: uid(),
-    date,
-    value: cents(value),
-    desc: $("description").value.trim() || "Despesa",
-    category: $("category").value || "Diversos"
-  });
-
-  $("value").value = "";
-  $("description").value = "";
-  showFeedback("expenseMessage", "Despesa registrada!", "ok");
-
-  render();
-  await save();
-}
-
-async function fixDay(d) {
-  const t = current();
-  if (!t) return;
-
-  const i = dates(t.start, t.end).indexOf(d);
-  const raw = $("fix" + i).value;
-  const num = parseMoneyInput(raw);
-
-  if (raw.trim() === "" || !Number.isFinite(num) || num < 0) {
-    alert("Valor inválido.");
-    return;
-  }
-
-  const fixed = {
-    ...t.fixed,
-    [d]: cents(num)
-  };
-
-  if (!allocations({ ...t, fixed })) {
-    alert("Os valores fixados excedem o orçamento total da viagem.");
-    return;
-  }
-
-  t.fixed = fixed;
-  render();
-  await save();
-}
-
-async function resetDay(d) {
-  const t = current();
-  if (!t) return;
-
-  const fixed = { ...t.fixed };
-  delete fixed[d];
-
-  if (!allocations({ ...t, fixed })) {
-    alert("Ajuste outros dias primeiro.");
-    return;
-  }
-
-  t.fixed = fixed;
-  render();
-  await save();
-}
-
-async function removeExpense(id) {
-  const t = current();
-  if (!t) return;
-
-  if (!confirm("Excluir esta despesa?")) return;
-
-  t.expenses = t.expenses.filter(e => e.id !== id);
-  render();
-  await save();
-}
-
-async function editExpense(id) {
-  const t = current();
-  if (!t) return;
-
-  const e = t.expenses.find(x => x.id === id);
-  if (!e) return;
-
-  const input = prompt(
+let selected
